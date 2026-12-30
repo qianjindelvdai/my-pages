@@ -122,7 +122,7 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
 <div id="adminMask">
   <div id="adminPanel">
     <h3>割接进度管理</h3>
-    <div class="sub">输入管理密码后可更新各线路实际完成时间；填写完成时间后该线路不再显示“实施中”。数据保存在本浏览器，刷新即生效。</div>
+    <div class="sub">输入管理密码后可更新各线路实际完成时间；填写完成时间后该线路不再显示“实施中”。保存将写回仓库（cuts.json），<b>所有访客打开链接均可见</b>。首次保存需填写 GitHub 令牌（仅存本机浏览器，不写入页面）。</div>
     <div id="pwBox">
       <input id="pwInput" type="password" placeholder="请输入管理密码">
       <div id="pwErr"></div>
@@ -166,18 +166,41 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
   lines.sort(function (a, b) { return a.cut - b.cut; });
   var n = lines.length;
 
-  // ===== 线路割接状态（本地存储，密码入口可改） =====
+  // ===== 线路割接状态（云端 cuts.json 为权威源；密码入口可写回） =====
   function fmtDate(d){ if(!d) return ""; var p=String(d).split("-"); if(p.length<3) return d; return p[0]+"年"+(+p[1])+"月"+(+p[2])+"日"; }
-  function loadStatus(){ try { return JSON.parse(localStorage.getItem("brainswap_status_v1")) || {}; } catch(e){ return {}; } }
-  function saveStatus(s){ try { localStorage.setItem("brainswap_status_v1", JSON.stringify(s)); } catch(e){} }
-  var lineStatus = loadStatus();
-  var DEFAULT_DOING = ["17号线"]; // 未记录完成时间时，默认显示为"实施中"的线路
+  // 缺省内置（与 cuts.json 保持一致，本地直接打开也能看到真实进度）；cuts.json 会覆盖同名项
+  var DEFAULT_STATUS = {
+    "10号线": "done:2026-07-28",
+    "17号线": "done:2026-08-26",
+    "1号线": "done:2026-10-23",
+    "5号线": "done:2026-11-12",
+    "6号线": "done:2026-12-02",
+    "8号线": "done:2026-12-28"
+  };
+  var DEFAULT_DOING = []; // cuts.json 缺省时，默认显示为"实施中"的线路
+  var lineStatus = {}; // 由 fetch cuts.json 填充；读取失败则沿用 DEFAULT_STATUS
+  for (var dk in DEFAULT_STATUS) lineStatus[dk] = DEFAULT_STATUS[dk];
   function statusOf(name){
     var v = lineStatus[name];
     if (v && String(v).indexOf("done:")===0) return { type:"done", date: v.slice(5) };
     if (v === "doing") return { type:"doing" };
     if (DEFAULT_DOING.indexOf(name) >= 0) return { type:"doing" };
     return { type:"planned" };
+  }
+  // 从仓库读取 cuts.json（同目录）；失败则保留 DEFAULT_DOING 回退
+  function loadStatusFromRepo(cb){
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open("GET", "cuts.json?t=" + Date.now(), true);
+      xhr.onreadystatechange = function(){
+        if (xhr.readyState === 4) {
+          if (xhr.status === 200) { try { var remote = JSON.parse(xhr.responseText) || {}; for (var k in remote) lineStatus[k] = remote[k]; } catch(e){} }
+          if (cb) cb();
+        }
+      };
+      xhr.onerror = function(){ if (cb) cb(); };
+      xhr.send();
+    } catch(e){ if (cb) cb(); }
   }
 
   function el(name, attrs) { var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); return e; }
@@ -342,7 +365,9 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
   svg.appendChild(celeb);
 
   function showInfo(L) {
-    var done = curIdx >= L.cut, interOn = curIdx >= INTER;
+    var done = curIdx >= L.cut;
+    if (actualMode) done = statusOf(L.n).type === "done";
+    var interOn = curIdx >= INTER;
     info.innerHTML = "<b>" + L.n + "</b>" + (L.data ? "（含数据业务）" : "") +
       "\n控制中心：" + L.occ + "\n计划割接：" + cutToDate(L.cut) +
       "\nMSO 主备双中心架构：" +
@@ -357,6 +382,7 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
   }
 
   var curIdx = 0;
+  var actualMode = true; // true=按各线路实际完成状态点亮（当前进度）；false=手动逐步演示（按计划顺序）
   var built = false;   // 9.4 主备 MSO 是否已建成
   var isBuild = false; // 当前是否处于"建成"这一步
   var demolish = false;// 当前是否处于"8.1 拆除 + 庆祝"这一步
@@ -364,7 +390,9 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
     curIdx = val / 1000 * 15;
     var interOn = curIdx >= INTER, doneCount = 0;
     lines.forEach(function (L) {
-      var done = curIdx >= L.cut; if (done) doneCount++;
+      var done = curIdx >= L.cut;
+      if (actualMode) done = statusOf(L.n).type === "done";
+      if (done) doneCount++;
       var mainN = done ? S9m : S1m;
       var backN = done ? S9b : S1b;
       L.lnP.setAttribute("x2", mainN.x); L.lnP.setAttribute("y2", mainN.y);
@@ -414,6 +442,11 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
 
     var total = 2026 * 12 + 4 + curIdx, y = Math.floor(total / 12), m = Math.floor((total % 12));
     dateLabel.textContent = y + "年" + (m + 1) + "月";
+    if (actualMode) {
+      var maxD = "";
+      lines.forEach(function (L) { var st = statusOf(L.n); if (st.type === "done" && st.date > maxD) maxD = st.date; });
+      if (maxD) dateLabel.textContent = "截至 " + fmtDate(maxD);
+    }
 
     var stage, ev = "", evOn = false;
     if (isBuild) {
@@ -490,42 +523,62 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
   var stepList = document.getElementById("stepList");
   var stepIdx = 0;
   var chipEls = [];
+  function chipHtml(s, i) {
+    var timeTxt = s.time;
+    if (s.line) {
+      var stt = statusOf(s.line);
+      if (stt.type === "done") timeTxt = "✅" + fmtDate(stt.date);
+      else if (stt.type === "doing") timeTxt = s.time + " · 🔧实施中";
+      else timeTxt = "计划 " + s.time;
+    }
+    return "<b>" + (i + 1) + "</b> " + s.name + " · <i>" + timeTxt + "</i>";
+  }
   STEPS.forEach(function (s, i) {
     var c = document.createElement("span");
     c.className = "chip";
-    var extra = "";
-    if (s.line) {
-      var stt = statusOf(s.line);
-      if (stt.type === "done") extra = " · ✅" + fmtDate(stt.date);
-      else if (stt.type === "doing") extra = " · 🔧实施中";
-    }
-    c.innerHTML = "<b>" + (i + 1) + "</b> " + s.name + " · <i>" + s.time + "</i>" + extra;
-    c.addEventListener("click", function () { stepIdx = i; applyStep(); });
+    c.innerHTML = chipHtml(s, i);
+    c.addEventListener("click", function () { stepIdx = i; actualMode = false; applyStep(); });
     stepList.appendChild(c); chipEls.push(c);
   });
+  function refreshChips() {
+    STEPS.forEach(function (s, i) {
+      var c = chipEls[i]; if (!c) return;
+      c.innerHTML = chipHtml(s, i);
+    });
+  }
   function applyStep() {
     var s = STEPS[stepIdx];
     built = !!s.build; isBuild = !!s.build; demolish = !!s.demolish;
     var v = s.idx / 15 * 1000;
     timeline.value = v; update(v);
-    stepLabel.textContent = "第 " + (stepIdx + 1) + " / " + STEPS.length + " 步 · 计划 " + s.time;
+    var lbl = s.time;
+    if (s.line) { var stt = statusOf(s.line); if (stt.type === "done") lbl = "实际 " + fmtDate(stt.date); else if (stt.type === "doing") lbl = "实施中（原计划 " + s.time + "）"; }
+    stepLabel.textContent = "第 " + (stepIdx + 1) + " / " + STEPS.length + " 步 · " + (s.line ? "" : "计划 ") + lbl;
     chipEls.forEach(function (c, i) { c.className = "chip" + (i === stepIdx ? " cur" : (i < stepIdx ? " done" : "")); });
+    refreshChips();
   }
-  stepBtn.onclick = function () { if (stepIdx < STEPS.length - 1) { stepIdx++; applyStep(); } };
-  prevBtn.onclick = function () { if (stepIdx > 0) { stepIdx--; applyStep(); } };
-  curBtn.onclick = function () { stepIdx = currentStepIndex(); applyStep(); };
+  stepBtn.onclick = function () { if (stepIdx < STEPS.length - 1) { stepIdx++; actualMode = false; applyStep(); } };
+  prevBtn.onclick = function () { if (stepIdx > 0) { stepIdx--; actualMode = false; applyStep(); } };
+  curBtn.onclick = function () { actualMode = true; stepIdx = currentStepIndex(); applyStep(); };
   resetBtn.onclick = function () {
     stepIdx = 0; applyStep();
     info.textContent = "点击下方任一步骤，或按「推进一步」逐步查看工程过程。顶部 4 个节点为 8.1版 / 9.4版 各自的主备 MSO（东宝兴路为同一栋楼、不同机房，9.4版 建于新建路网核心机房）。每步均标注计划时间。";
   };
   timeline.addEventListener("input", function () {
-    built = true; isBuild = false; demolish = false;
+    built = true; isBuild = false; demolish = false; actualMode = false;
     update(+timeline.value);
     stepLabel.textContent = "手动拖动（" + dateLabel.textContent + "）";
     chipEls.forEach(function (c) { c.className = "chip"; });
   });
-  // 按当前真实日期推算应停留的工程进度（2026年5月为起点，每月一个进度单位）
+  // 当前进度：优先按各线路实际完成日期，停在实际最近完成的那条线路那一步；无实际数据时退回按日期推算
   function currentStepIndex() {
+    var lastDone = -1, lastDate = "";
+    STEPS.forEach(function (s, i) {
+      if (!s.line) return;
+      var st = statusOf(s.line);
+      if (st.type === "done" && st.date > lastDate) { lastDate = st.date; lastDone = i; }
+    });
+    if (lastDone >= 0) return lastDone;
     var now = new Date();
     var nowFloat = (now.getFullYear() - 2026) * 12 + (now.getMonth() + 1 - 5) + (now.getDate() - 1) / 31;
     var idx = 0;
@@ -535,7 +588,10 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
     return idx;
   }
   stepIdx = currentStepIndex();
+  actualMode = true;
   applyStep();
+  // 拉取云端 cuts.json（权威源），回填各线路实际状态
+  loadStatusFromRepo(function () { refreshChips(); stepIdx = currentStepIndex(); actualMode = true; applyStep(); });
 
   // ===== 割接进度管理（密码入口） =====
   var ADMIN_PWD = "shmetro2026"; // 默认管理密码，可在源码中修改
@@ -556,6 +612,36 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
     else { pwErr.textContent = "密码错误，请重试"; }
   };
   pwInput.addEventListener("keydown", function (e) { if (e.key === "Enter") pwOk.onclick(); });
+  // 写回仓库 brain-swap/cuts.json（GitHub Contents API）
+  function pushCuts(ns, tok, cb) {
+    var api = "https://api.github.com/repos/qianjindelvdai/my-pages/contents/brain-swap/cuts.json";
+    var get = new XMLHttpRequest();
+    get.open("GET", api, true);
+    get.setRequestHeader("Authorization", "Bearer " + tok);
+    get.setRequestHeader("Accept", "application/vnd.github+json");
+    get.onreadystatechange = function () {
+      if (get.readyState !== 4) return;
+      var sha = null;
+      if (get.status === 200) { try { sha = JSON.parse(get.responseText).sha; } catch (e) {} }
+      else if (get.status !== 404) { cb(false, "读取仓库失败(" + get.status + ")"); return; }
+      var content = btoa(unescape(encodeURIComponent(JSON.stringify(ns, null, 2))));
+      var payload = { message: "update: brain-swap cuts.json via admin", content: content };
+      if (sha) payload.sha = sha;
+      var body = JSON.stringify(payload);
+      var put = new XMLHttpRequest();
+      put.open("PUT", api, true);
+      put.setRequestHeader("Authorization", "Bearer " + tok);
+      put.setRequestHeader("Content-Type", "application/json");
+      put.setRequestHeader("Accept", "application/vnd.github+json");
+      put.onreadystatechange = function () {
+        if (put.readyState !== 4) return;
+        if (put.status >= 200 && put.status < 300) cb(true, "");
+        else { var m = ""; try { m = JSON.parse(put.responseText).message; } catch (e) {} cb(false, "HTTP " + put.status + " " + m); }
+      };
+      put.send(body);
+    };
+    get.send();
+  }
   function renderEdit() {
     var html = "";
     lines.forEach(function (L) {
@@ -570,7 +656,10 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
         + '<input type="date" data-ln="' + L.n + '" value="' + (st.type === "done" ? st.date : "") + '"' + (sel === "done" ? "" : ' style="display:none"') + '>'
         + '</div>';
     });
-    html += '<div class="acts"><button id="saveBtn">保存</button><button id="closeBtn">关闭</button></div>';
+    var savedTok = localStorage.getItem("brainswap_gh_token") || "";
+    html += '<div class="row"><div class="ln">GitHub令牌</div><input id="tokInput" type="password" placeholder="首次需填写，仅存本机" style="flex:1;background:#0a1224;color:#cfe8ff;border:1px solid #2b557d;border-radius:6px;padding:5px 8px;font-size:13px" value="' + savedTok + '"></div>';
+    html += '<div id="saveMsg" style="color:#9fd0ff;font-size:12px;min-height:16px;margin-top:6px"></div>';
+    html += '<div class="acts"><button id="saveBtn">保存并同步</button><button id="closeBtn">关闭</button></div>';
     editBox.innerHTML = html;
     editBox.querySelectorAll("select").forEach(function (s) {
       s.addEventListener("change", function () {
@@ -578,6 +667,7 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
         inp.style.display = s.value === "done" ? "inline-block" : "none";
       });
     });
+    var saveMsg = document.getElementById("saveMsg");
     document.getElementById("saveBtn").onclick = function () {
       var ns = {};
       lines.forEach(function (L) {
@@ -587,9 +677,19 @@ body { background: #0a0e1a; font-family: "Microsoft YaHei", "SimHei", sans-serif
           ns[L.n] = d ? "done:" + d : "doing";
         } else if (sel === "doing") { ns[L.n] = "doing"; }
       });
-      saveStatus(ns); lineStatus = ns;
-      adminMask.classList.remove("on");
-      location.reload();
+      var tok = (document.getElementById("tokInput").value || "").trim();
+      if (!tok) { saveMsg.style.color = "#ff9a76"; saveMsg.textContent = "请填写 GitHub 令牌（可向我索取，仅存本机）"; return; }
+      localStorage.setItem("brainswap_gh_token", tok);
+      saveMsg.style.color = "#9fd0ff"; saveMsg.textContent = "同步中…";
+      pushCuts(ns, tok, function (ok, msg) {
+        if (ok) {
+          lineStatus = ns; refreshChips(); applyStep();
+          saveMsg.style.color = "#39ffa0"; saveMsg.textContent = "已同步到仓库，所有访客可见（CDN 1–2 分钟生效）";
+          setTimeout(function () { adminMask.classList.remove("on"); }, 1400);
+        } else {
+          saveMsg.style.color = "#ff9a76"; saveMsg.textContent = "同步失败：" + msg;
+        }
+      });
     };
     document.getElementById("closeBtn").onclick = function () { adminMask.classList.remove("on"); };
   }
